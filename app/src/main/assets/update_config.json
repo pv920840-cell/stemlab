@@ -1,0 +1,10 @@
+{
+  "build": {
+    "appId": "com.venus.stemlab",
+    "publish": {
+      "provider": "github",
+      "owner": "pv920840-cell",
+      "repo": "stemlab"
+    }
+  }
+}
