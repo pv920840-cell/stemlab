@@ -32,6 +32,22 @@ object MedleyVoxEngine {
         val sampleRate: Int
     )
 
+    /** Holds one loaded model so a long song is not reloaded for every piece. */
+    class Engine(modelFile: File) : AutoCloseable {
+        private val env = OrtEnvironment.getEnvironment()
+        private val session = env.createSession(
+            modelFile.absolutePath,
+            OrtSession.SessionOptions().apply { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) }
+        )
+
+        fun separate(left: FloatArray, right: FloatArray): Result =
+            separateWith(session, env, left, right) {}
+
+        override fun close() {
+            session.close()
+        }
+    }
+
     fun separate(
         modelFile: File,
         left: FloatArray,
@@ -46,6 +62,20 @@ object MedleyVoxEngine {
             OrtSession.SessionOptions().apply { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) }
         )
         try {
+            return separateWith(session, env, left, right, onPercent)
+        } finally {
+            session.close()
+        }
+    }
+
+    private fun separateWith(
+        session: OrtSession,
+        env: OrtEnvironment,
+        left: FloatArray,
+        right: FloatArray,
+        onPercent: (Int) -> Unit
+    ): Result {
+        run {
             val fft = Dsp.Fft2048()
             val leftSpec = Dsp.stftMedleyVox(left, fft)
             val rightSpec = Dsp.stftMedleyVox(right, fft)
@@ -80,8 +110,6 @@ object MedleyVoxEngine {
                 }
             }
             return Result(singerA[0], singerA[1], singerB[0], singerB[1], RATE)
-        } finally {
-            session.close()
         }
     }
 
