@@ -120,75 +120,49 @@ print("constant ops folded into weights:", json.dumps(folded))
 onnx.save_model(model, "inline_fp32.onnx", save_as_external_data=False)
 del model
 
-quantize_dynamic("inline_fp32.onnx", "int8_matmul.onnx", weight_type=QuantType.QInt8,
-                 per_channel=True, reduce_range=False, op_types_to_quantize=["MatMul", "Gemm"])
-print("after dynamic int8:", json.dumps(counts("int8_matmul.onnx")),
-      "megabytes by dtype:", json.dumps(payload("int8_matmul.onnx")),
-      "bytes", os.path.getsize("int8_matmul.onnx"))
+import onnxruntime as ort
 
-# ---------------------------------------------------------------- 2. weight-only int8 for the Convs
-# The dynamic pass only quantises matrix work, so the band-split convolutions are still float32.
-# Weight-only int8 keeps the graph's arithmetic in float: each Conv reads its int8 weights through
-# a dequantise step with one scale per output channel. That is the gentlest way to shrink them.
-m = onnx.load("int8_matmul.onnx", load_external_data=False)
-inits = {init.name: init for init in m.graph.initializer}
-conv_weights = []
-for node in m.graph.node:
-    if node.op_type == "Conv" and len(node.input) > 1:
-        w = inits.get(node.input[1])
-        if w is not None and w.data_type == TensorProto.FLOAT:
-            conv_weights.append((node, w))
-# Where the float32 bytes actually live: which ops consume them.
-consumer = {}
-for node in m.graph.node:
-    for inp in node.input:
-        init = inits.get(inp)
-        if init is not None and init.data_type == TensorProto.FLOAT:
-            n = 1
-            for d in init.dims:
-                n *= d
-            consumer.setdefault(node.op_type, [0, 0])
-            consumer[node.op_type][0] += 1
-            consumer[node.op_type][1] += n * 4
-print("float32 consumers:", json.dumps({k: {"tensors": v[0], "megabytes": round(v[1] / 1e6, 1)}
-                                        for k, v in sorted(consumer.items(), key=lambda kv: -kv[1][1])}))
-biggest = sorted(
-    [(i.name, int(np.prod(i.dims)) * 4, i.dims) for i in m.graph.initializer
-     if i.data_type == TensorProto.FLOAT], key=lambda x: -x[1])[:5]
-print("largest float32 tensors:", json.dumps([[n, b, list(d)] for n, b, d in biggest]))
-print("float32 convolution weights found:", len(conv_weights))
 
-new_inits, new_nodes, dropped = [], [], set()
-for node, w in conv_weights:
-    arr = numpy_helper.to_array(w).astype(np.float32)
-    if arr.ndim < 2:
+def verify(path):
+    """The check that should have been here all along: open the file and run it once."""
+    try:
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 4
+        so.inter_op_num_threads = 1
+        sess = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
+        x = np.zeros((1, 2050, 1100, 2), dtype=np.float32)
+        started = __import__("time").perf_counter()
+        out = sess.run(None, {sess.get_inputs()[0].name: x})
+        seconds = __import__("time").perf_counter() - started
+        return None, list(out[0].shape), round(seconds, 2)
+    except Exception as exc:  # noqa: BLE001
+        return str(exc), None, None
+
+
+chosen = None
+for per_channel in (True, False):
+    label = "per-channel" if per_channel else "per-tensor"
+    path = "int8_" + ("pc" if per_channel else "pt") + ".onnx"
+    quantize_dynamic("inline_fp32.onnx", path, weight_type=QuantType.QInt8,
+                     per_channel=per_channel, reduce_range=False,
+                     op_types_to_quantize=["MatMul", "Gemm"])
+    problem, shape, seconds = verify(path)
+    print("candidate", label, json.dumps(counts(path)), "bytes", os.path.getsize(path),
+          "runs:", "yes" if problem is None else "no", "output", shape, "seconds", seconds)
+    if problem is not None:
+        print("  failure:", problem[:300])
         continue
-    flat = arr.reshape(arr.shape[0], -1)
-    scale = np.maximum(np.abs(flat).max(axis=1) / 127.0, 1e-8).astype(np.float32)
-    q = np.clip(np.round(flat / scale[:, None]), -127, 127).astype(np.int8).reshape(arr.shape)
-    q_name, s_name = w.name + "_int8", w.name + "_scale"
-    new_inits.append(numpy_helper.from_array(q, q_name))
-    new_inits.append(numpy_helper.from_array(scale, s_name))
-    new_nodes.append(onnx.helper.make_node(
-        "DequantizeLinear", [q_name, s_name], [w.name],
-        name=w.name + "_dequant", axis=0))
-    dropped.add(w.name)
+    if chosen is None:
+        chosen = (path, label, seconds)
+if chosen is None:
+    raise SystemExit("neither quantised file runs - not publishing anything")
 
-kept = [init for init in m.graph.initializer if init.name not in dropped]
-del m.graph.initializer[:]
-m.graph.initializer.extend(kept + new_inits)
-nodes = list(m.graph.node)
-del m.graph.node[:]
-m.graph.node.extend(new_nodes + nodes)
-onnx.checker.check_model(m, full_check=False)
-onnx.save_model(m, "int8_small.onnx", save_as_external_data=False)
-
-print("final:", json.dumps(counts("int8_small.onnx")),
-      "megabytes by dtype:", json.dumps(payload("int8_small.onnx")),
-      "bytes", os.path.getsize("int8_small.onnx"))
-
+path, label, seconds = chosen
+print("publishing the", label, "file")
 os.makedirs("out", exist_ok=True)
 target = "out/duality_kara2_student_core_t1100_int8w.onnx"
-shutil.copyfile("int8_small.onnx", target)
+shutil.copyfile(path, target)
 digest = hashlib.sha256(open(target, "rb").read()).hexdigest()
-print("ASSET " + json.dumps({"path": target, "bytes": os.path.getsize(target), "sha256": digest}))
+print("ASSET " + json.dumps({"path": target, "bytes": os.path.getsize(target),
+                             "sha256": digest, "per_channel": label == "per-channel",
+                             "runs_in_seconds": seconds}))
