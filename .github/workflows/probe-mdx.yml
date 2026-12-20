@@ -1,0 +1,40 @@
+name: Probe MDX input convention
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy soundfile onnxruntime "audio-separator[cpu]"
+      - name: Probe
+        env:
+          PROBE_DIR: ${{ runner.temp }}/probe
+        run: |
+          mkdir -p "$PROBE_DIR"
+          python tools/probe_mdx.py 2>&1 | tee "$PROBE_DIR/log.txt"
+      - name: Publish result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_DIR: ${{ runner.temp }}/probe
+        run: |
+          body="$(cat "$PROBE_DIR/report.json" 2>/dev/null || tail -60 "$PROBE_DIR/log.txt" 2>/dev/null || echo no-report)"
+          gh issue create --repo "${{ github.repository }}" --title "MDX probe result" --body "probe report:
+
+\`\`\`json
+$body
+\`\`\`" || true
