@@ -2,6 +2,9 @@ name: Probe MDX input convention
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'probe-trigger/**'
 
 permissions:
   contents: read
