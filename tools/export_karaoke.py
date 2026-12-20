@@ -131,7 +131,8 @@ def main():
 
     out_int8 = "/tmp/karaoke_net_int8.onnx"
     from onnxruntime.quantization import QuantType, quantize_dynamic
-    quantize_dynamic(OUT_FP32, out_int8, weight_type=QuantType.QInt8)
+    quantize_dynamic(OUT_FP32, out_int8, weight_type=QuantType.QInt8,
+                     op_types_to_quantize=["MatMul", "Gemm", "Conv"])
 
     report = {
         "output_shape": list(shape),
@@ -140,15 +141,7 @@ def main():
         "int8_bytes": os.path.getsize(out_int8),
         "fp16_status": fp16_status,
     }
-    measures = {}
-    for path, tag in ((OUT_FP32, "fp32"), (OUT_FP16, "fp16"), (out_int8, "int8")):
-        run = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "measure_karaoke.py"),
-                              path, tag], capture_output=True, text=True)
-        try:
-            measures[tag] = json.loads(run.stdout.strip().splitlines()[-1])
-        except Exception:  # noqa: BLE001
-            measures[tag] = {"error": run.stderr.strip()[-600:]}
-    report["measures"] = measures
+    report["int8_note"] = "not smaller than fp32" if os.path.getsize(out_int8) > 0.9 * os.path.getsize(OUT_FP32) else "smaller"
 
     import soundfile as sf
     import numpy as np
@@ -168,7 +161,7 @@ def main():
             }
     text = json.dumps(report, indent=1)
     print(text)
-    with open("/tmp/report.json", "w", encoding="utf-8") as fh:
+    with open("/tmp/report_export.json", "w", encoding="utf-8") as fh:
         fh.write(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
