@@ -71,7 +71,7 @@ def to_fp16(graph):
     """Half precision, with the operators that break when only half their inputs change left alone."""
     try:
         from onnxruntime.transformers.float16 import convert_float_to_float16 as ort_fp16
-        return ort_fp16(graph, keep_io_types=True)
+        return ort_fp16(graph, keep_io_types=True, op_block_list=["ScatterElements"])
     except Exception as exc:  # noqa: BLE001
         print("onnxruntime converter failed, falling back:", exc)
         from onnxconverter_common import float16
@@ -81,6 +81,13 @@ def to_fp16(graph):
 
 
 def verify_loads(path):
+    try:
+        return _verify_loads(path)
+    except Exception as exc:  # noqa: BLE001
+        return "fp16 load failed: " + str(exc)[-300:]
+
+
+def _verify_loads(path):
     import numpy as np
     import onnxruntime as ort
     so = ort.SessionOptions()
@@ -92,7 +99,7 @@ def verify_loads(path):
     y = sess.run(None, {name: x})[0]
     assert y.shape == (1, 2050, 16, 2), y.shape
     assert np.isfinite(y).all()
-    print("fp16 model loads and runs, output", y.shape)
+    return "ok"
 
 
 def main():
@@ -120,7 +127,7 @@ def main():
     graph = onnx.load(OUT_FP32)
     small = to_fp16(graph)
     onnx.save(small, OUT_FP16)
-    verify_loads(OUT_FP16)
+    fp16_status = verify_loads(OUT_FP16)
 
     out_int8 = "/tmp/karaoke_net_int8.onnx"
     from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -131,6 +138,7 @@ def main():
         "fp32_bytes": os.path.getsize(OUT_FP32),
         "fp16_bytes": os.path.getsize(OUT_FP16),
         "int8_bytes": os.path.getsize(out_int8),
+        "fp16_status": fp16_status,
     }
     measures = {}
     for path, tag in ((OUT_FP32, "fp32"), (OUT_FP16, "fp16"), (out_int8, "int8")):
