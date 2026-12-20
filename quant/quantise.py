@@ -24,6 +24,27 @@ if not os.path.exists("int8_matmul.onnx"):
         if init.data_type == TensorProto.FLOAT16:
             model.graph.initializer[i].CopyFrom(
                 numpy_helper.from_array(numpy_helper.to_array(init).astype(np.float32), init.name))
+    # The graph carries float16 in three more places than the initializers: Constant tensors,
+    # Cast nodes that narrow to float16, and declared value types. All three have to be widened,
+    # or the quantiser inserts a dynamic quantise step in front of a float16 value and the model
+    # it writes is invalid.
+    import onnx as _onnx
+    for node in model.graph.node:
+        if node.op_type == "Constant":
+            for attr in node.attribute:
+                if attr.type == _onnx.AttributeProto.TENSOR and attr.t.data_type == TensorProto.FLOAT16:
+                    attr.t.CopyFrom(numpy_helper.from_array(
+                        numpy_helper.to_array(attr.t).astype(np.float32)))
+        if node.op_type == "Cast":
+            for attr in node.attribute:
+                if attr.name == "to" and attr.i == TensorProto.FLOAT16:
+                    attr.i = TensorProto.FLOAT
+    def widen_type(value_info):
+        if value_info.type.HasField("tensor_type") and \
+                value_info.type.tensor_type.elem_type == TensorProto.FLOAT16:
+            value_info.type.tensor_type.elem_type = TensorProto.FLOAT
+    for vi in list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output):
+        widen_type(vi)
     onnx.save_model(model, "inline_fp32.onnx", save_as_external_data=False)
     quantize_dynamic("inline_fp32.onnx", "int8_matmul.onnx", weight_type=QuantType.QInt8,
                      per_channel=True, reduce_range=False, op_types_to_quantize=["MatMul", "Gemm"])
