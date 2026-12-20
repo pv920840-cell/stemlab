@@ -41,6 +41,15 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           python tools/export_karaoke.py 2>&1 | tee /tmp/export_log.txt
+      - name: Publish model files before measuring
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l /tmp/karaoke_net_fp16.onnx /tmp/karaoke_net_int8.onnx
+          gh release view models-karaoke2 >/dev/null 2>&1 || gh release create models-karaoke2 --title "Karaoke model files" --notes "Mel-Band RoFormer karaoke, network only"
+          gh release upload models-karaoke2 /tmp/karaoke_net_fp16.onnx --clobber
+          gh release upload models-karaoke2 /tmp/karaoke_net_int8.onnx --clobber
       - name: Measure each precision in a clean process
         if: success()
         env:
@@ -72,6 +81,10 @@ jobs:
                   'correlation': round(float(np.dot(a, b) / d), 6) if d > 0 else None,
                   'rms_ratio': round(float(np.sqrt(np.mean(b**2)) / max(1e-9, np.sqrt(np.mean(a**2)))), 4),
                   'max_abs_diff': round(float(np.max(np.abs(a - b))), 6)}
+          try:
+              out['sizes'] = json.load(open('/tmp/sizes.json'))
+          except Exception:
+              out['sizes'] = {'error': 'no sizes file'}
           text = json.dumps(out, indent=1)
           print(text)
           open('/tmp/report.json', 'w').write(text)
@@ -83,11 +96,4 @@ jobs:
         run: |
           if [ -f /tmp/report.json ]; then cp /tmp/report.json /tmp/body.txt; elif [ -f /tmp/report_export.json ]; then cp /tmp/report_export.json /tmp/body.txt; else tail -80 /tmp/export_log.txt > /tmp/body.txt 2>/dev/null || echo no-report > /tmp/body.txt; fi
           gh issue create --repo "$GITHUB_REPOSITORY" --title "Karaoke export result" --body-file /tmp/body.txt || true
-      - name: Upload model asset
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -l /tmp/karaoke_net_fp16.onnx
-          gh release view models-karaoke2 >/dev/null 2>&1 || gh release create models-karaoke2 --title "Karaoke model files" --notes "Mel-Band RoFormer karaoke, network only, fp16"
-          gh release upload models-karaoke2 /tmp/karaoke_net_fp16.onnx --clobber
+

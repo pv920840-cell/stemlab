@@ -146,25 +146,17 @@ def main():
         "int8_bytes": os.path.getsize(out_int8),
         "fp16_status": fp16_status,
     }
+    sizes = {
+        "fp32_bytes": os.path.getsize(OUT_FP32),
+        "fp16_bytes": os.path.getsize(OUT_FP16),
+        "int8_bytes": os.path.getsize(out_int8),
+    }
+    print("SIZES " + json.dumps(sizes), flush=True)
+    with open("/tmp/sizes.json", "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(sizes))
     report["int8_note"] = "not smaller than fp32" if os.path.getsize(out_int8) > 0.9 * os.path.getsize(OUT_FP32) else "smaller"
     report["inline_bytes"] = os.path.getsize(inline)
 
-    import soundfile as sf
-    import numpy as np
-    if "fp32" in measures and "lead_rms" in measures["fp32"]:
-        base, _ = sf.read("/tmp/lead_fp32.wav", dtype="float32")
-        for tag in ("fp16", "int8"):
-            if tag not in measures or "lead_rms" not in measures[tag]:
-                continue
-            other, _ = sf.read("/tmp/lead_%s.wav" % tag, dtype="float32")
-            n = min(len(base), len(other))
-            a, b = base[:n], other[:n]
-            denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-            report["vs_fp32_" + tag] = {
-                "correlation": round(float(np.dot(a, b) / denom), 6) if denom > 0 else None,
-                "rms_ratio": round(float(np.sqrt(np.mean(b ** 2)) / max(1e-9, np.sqrt(np.mean(a ** 2)))), 4),
-                "max_abs_diff": round(float(np.max(np.abs(a - b))), 6),
-            }
     text = json.dumps(report, indent=1)
     print(text)
     with open("/tmp/report_export.json", "w", encoding="utf-8") as fh:
