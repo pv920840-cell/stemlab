@@ -9,7 +9,7 @@ NFFT, HOP, BINS, T = 2048, 441, 1025, 1100
 MODEL = "/tmp/student/duality_kara2_student_core_t1100.onnx"
 
 
-def stft_pack(mono):
+def stft_pack(mono, channel_major=False):
     win = np.hanning(NFFT + 1)[:-1]
     pad = NFFT // 2
     p = np.pad(mono.astype(np.float64), (pad, pad), mode="reflect")
@@ -19,10 +19,16 @@ def stft_pack(mono):
     for i in range(use):
         spec[i] = np.fft.rfft(p[i * HOP:i * HOP + NFFT] * win)
     z = np.zeros((1, 2 * BINS, T, 2), np.float32)
-    z[0, 0::2, :use, 0] = spec[:use].real.T
-    z[0, 0::2, :use, 1] = spec[:use].imag.T
-    z[0, 1::2, :use, 0] = spec[:use].real.T
-    z[0, 1::2, :use, 1] = spec[:use].imag.T
+    if channel_major:
+        z[0, 0:BINS, :use, 0] = spec[:use].real.T
+        z[0, 0:BINS, :use, 1] = spec[:use].imag.T
+        z[0, BINS:2 * BINS, :use, 0] = spec[:use].real.T
+        z[0, BINS:2 * BINS, :use, 1] = spec[:use].imag.T
+    else:
+        z[0, 0::2, :use, 0] = spec[:use].real.T
+        z[0, 0::2, :use, 1] = spec[:use].imag.T
+        z[0, 1::2, :use, 0] = spec[:use].real.T
+        z[0, 1::2, :use, 1] = spec[:use].imag.T
     return z, spec, win, use
 
 
@@ -78,6 +84,19 @@ def main():
     report["mix_rms"] = rms(mix)
     report["stems"] = {k: {"rms": rms(v), "ratio_to_mix": rms(v) / max(rms(mix), 1e-12),
                            "finite": bool(np.isfinite(v).all())} for k, v in stems.items()}
+    # second pass: channel-major packing, to see which one the graph actually expects
+    z2, spec2, win2, use2 = stft_pack(mono, channel_major=True)
+    m2 = sess.run(None, {sess.get_inputs()[0].name: z2})[0]
+    mix2 = istft(spec2[:use2], win2, use2, len(mono))
+    voc2 = istft(spec2[:use2] * (m2[0][0::2, :use2, 0] + 1j * m2[0][0::2, :use2, 1]).T[:use2], win2, use2, len(mono))
+    inst2 = istft(spec2[:use2] - spec2[:use2] * (m2[0][0::2, :use2, 0] + 1j * m2[0][0::2, :use2, 1]).T[:use2], win2, use2, len(mono))
+    report["channel_major"] = {
+        "masks_finite": bool(np.isfinite(m2).all()),
+        "masks_range": [float(np.nanmin(m2)), float(np.nanmax(m2))],
+        "mix_rms": rms(mix2),
+        "vocals_ratio": rms(voc2) / max(rms(mix2), 1e-12),
+        "instrumental_ratio": rms(inst2) / max(rms(mix2), 1e-12),
+    }
     text = json.dumps(report, indent=1)
     print(text)
     open("/tmp/gate_report.json", "w").write(text)
