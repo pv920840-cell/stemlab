@@ -123,6 +123,7 @@ def main():
     )
     del net, model
 
+
     import onnx
     graph = onnx.load(OUT_FP32)
     small = to_fp16(graph)
@@ -131,8 +132,12 @@ def main():
 
     out_int8 = "/tmp/karaoke_net_int8.onnx"
     from onnxruntime.quantization import QuantType, quantize_dynamic
-    quantize_dynamic(OUT_FP32, out_int8, weight_type=QuantType.QInt8,
-                     op_types_to_quantize=["MatMul", "Gemm", "Conv"])
+    # The fp32 graph keeps its weights in a side file; materialise them first or the quantiser
+    # walks past every initialiser and writes a file the same size as fp32.
+    inline = "/tmp/karaoke_inline.onnx"
+    onnx.save(onnx.load(OUT_FP32), inline)
+    quantize_dynamic(inline, out_int8, weight_type=QuantType.QInt8, per_channel=True,
+                     reduce_range=False, op_types_to_quantize=["MatMul", "Gemm", "Conv"])
 
     report = {
         "output_shape": list(shape),
@@ -142,6 +147,7 @@ def main():
         "fp16_status": fp16_status,
     }
     report["int8_note"] = "not smaller than fp32" if os.path.getsize(out_int8) > 0.9 * os.path.getsize(OUT_FP32) else "smaller"
+    report["inline_bytes"] = os.path.getsize(inline)
 
     import soundfile as sf
     import numpy as np
