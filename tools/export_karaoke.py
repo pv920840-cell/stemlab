@@ -71,7 +71,7 @@ def to_fp16(graph):
     """Half precision, with the operators that break when only half their inputs change left alone."""
     try:
         from onnxruntime.transformers.float16 import convert_float_to_float16 as ort_fp16
-        return ort_fp16(graph, keep_io_types=True, use_symbolic_shape_infer=False)
+        return ort_fp16(graph, keep_io_types=True)
     except Exception as exc:  # noqa: BLE001
         print("onnxruntime converter failed, falling back:", exc)
         from onnxconverter_common import float16
