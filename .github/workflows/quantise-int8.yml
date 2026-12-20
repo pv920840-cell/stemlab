@@ -18,7 +18,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view models-kara2-int8 > /dev/null 2>&1 || gh release create models-kara2-int8 \
-            --title "Kara2 student, int8 copy (Apache-2.0)" \
+          gh release view models-kara2-int8w > /dev/null 2>&1 || gh release create models-kara2-int8w \
+            --title "Kara2 student, smaller int8 copy (Apache-2.0)" \
             --notes-file quant/RELEASE_NOTES.md
-          gh release upload models-kara2-int8 out/duality_kara2_student_core_t1100_int8.onnx --clobber
+          gh release upload models-kara2-int8w out/duality_kara2_student_core_t1100_int8w.onnx --clobber
