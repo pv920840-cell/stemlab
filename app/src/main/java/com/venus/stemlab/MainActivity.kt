@@ -1,10 +1,14 @@
 package com.venus.stemlab
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -234,6 +238,65 @@ private fun StemLabScreen(say: suspend (String) -> Unit) {
             modifier = Modifier.semantics { heading() }
         )
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        statusLine = "Checking for updates."
+                        say("Checking for updates.")
+                        val outcome = withContext(Dispatchers.IO) {
+                            UpdateChecker.check(currentVersionCode(context))
+                        }
+                        when (outcome) {
+                            is UpdateChecker.Outcome.Current -> {
+                                statusLine = "You have the newest version, ${outcome.versionName}."
+                                say("You have the newest version, ${outcome.versionName}.")
+                            }
+                            is UpdateChecker.Outcome.Failed -> {
+                                statusLine = outcome.spoken
+                                say(outcome.spoken)
+                            }
+                            is UpdateChecker.Outcome.Newer -> {
+                                val release = outcome.release
+                                statusLine = "Version ${release.versionName} is available. Downloading."
+                                say("Version ${release.versionName} is available. Downloading it now.")
+                                val target = File(File(context.filesDir, "updates"), "StemLab-${release.versionName}.apk")
+                                val result = withContext(Dispatchers.IO) {
+                                    UpdateChecker.download(release, target) { percent ->
+                                        statusLine = "Downloading version ${release.versionName}, $percent percent."
+                                    }
+                                }
+                                statusLine = result
+                                say(result)
+                                if (target.exists() && target.length() > 1024) {
+                                    installApk(context, target, say)
+                                }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                    contentDescription = "Check for updates"
+                }
+            ) { Text("Check for updates", fontSize = 15.sp) }
+            OutlinedButton(
+                onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Stem Lab")
+                        putExtra(Intent.EXTRA_TEXT, SHARE_TEXT)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share Stem Lab"))
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                    contentDescription = "Share Stem Lab with someone"
+                }
+            ) { Text("Share", fontSize = 15.sp) }
+        }
+
         Button(
             onClick = { picker.launch(arrayOf("audio/*")) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
@@ -458,5 +521,35 @@ private object Separator {
         } catch (t: Throwable) {
             "Separation failed. ${t.message ?: t::class.java.simpleName}"
         }
+    }
+}
+
+
+private const val SHARE_TEXT = "Stem Lab separates songs into parts on your phone. Choose a model, " +
+    "download it, pick a song, and it saves the stems. Everything runs on the device: no account, " +
+    "no ads, nothing uploaded. It is built to work with TalkBack, so every control speaks and every " +
+    "result is read aloud. Made by Vinas Patel. Free and open source under GPL-3.0. " +
+    "Download: https://github.com/pv920840-cell/stemlab/releases/latest"
+
+private fun currentVersionCode(context: Context): Int {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else info.versionCode
+}
+
+private fun installApk(context: Context, file: File, say: suspend (String) -> Unit) {
+    try {
+        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+            val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+            context.startActivity(settings)
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "com.venus.stemlab.updates", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (t: Throwable) {
+        // Nothing to say here without a scope; the caller speaks the download result.
     }
 }

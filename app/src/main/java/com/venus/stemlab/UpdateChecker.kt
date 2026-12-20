@@ -1,5 +1,6 @@
 package com.venus.stemlab
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -52,42 +53,56 @@ object UpdateChecker {
 
     fun check(currentCode: Int): Outcome {
         return try {
-            val latest = JSONObject(text("https://api.github.com/repos/$OWNER/$REPO/releases/latest"))
-            val tag = latest.optString("tag_name").trim()
-            val notes = latest.optString("body").trim()
-            val assets = latest.optJSONArray("assets")
-
-            var versionName = tag.removePrefix("v").removePrefix("V")
-            var versionCode = 0
-            var apkUrl = ""
-
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
+            // The repo holds model releases too, so "latest" is not necessarily the app. Walk the
+            // recent releases and take the newest one that carries a version.json.
+            val releases = JSONArray(text("https://api.github.com/repos/$OWNER/$REPO/releases?per_page=10"))
+            var chosen: JSONObject? = null
+            var meta: JSONObject? = null
+            for (i in 0 until releases.length()) {
+                val release = releases.optJSONObject(i) ?: continue
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+                val assets = release.optJSONArray("assets") ?: continue
+                var versionAsset: String? = null
+                var apkAsset = ""
+                for (j in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(j) ?: continue
                     val name = asset.optString("name")
-                    val url = asset.optString("browser_download_url")
-                    if (name.equals("version.json", ignoreCase = true) && url.isNotBlank()) {
-                        val meta = JSONObject(text(url))
-                        versionName = meta.optString("versionName", versionName).trim()
-                        versionCode = meta.optInt("versionCode", 0)
-                        apkUrl = meta.optString("apkUrl", "").trim()
-                    } else if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank() && apkUrl.isBlank()) {
-                        apkUrl = url
+                    if (name.equals("version.json", ignoreCase = true)) versionAsset = asset.optString("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true)) apkAsset = asset.optString("browser_download_url")
+                }
+                // A release only counts as an app release if it has both the notes and an APK to install.
+                if (versionAsset == null || apkAsset.isBlank()) continue
+                chosen = release
+                meta = JSONObject(text(versionAsset))
+                break
+            }
+            val release = chosen
+            val info = meta
+            if (release == null || info == null) {
+                return Outcome.Failed("There is no update information in the repository yet.")
+            }
+            val versionName = info.optString("versionName", release.optString("tag_name").removePrefix("v")).trim()
+            val versionCode = info.optInt("versionCode", 0)
+            var apkUrl = info.optString("apkUrl", "").trim()
+            if (apkUrl.isBlank()) {
+                val assets = release.optJSONArray("assets")
+                if (assets != null) {
+                    for (j in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(j) ?: continue
+                        if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url")
+                            break
+                        }
                     }
                 }
             }
-
             if (apkUrl.isBlank()) {
-                return Outcome.Failed("The latest release has no APK to download. Nothing to do.")
-            }
-            if (versionCode <= 0) {
-                // No version.json in the release: fall back to the number in the file name, v1.2 style.
-                versionCode = versionName.replace(".", "").toIntOrNull() ?: 0
+                return Outcome.Failed("The latest version has no APK to download.")
             }
             if (versionCode <= currentCode) {
                 Outcome.Current(versionName)
             } else {
-                Outcome.Newer(Release(versionName, versionCode, apkUrl, notes))
+                Outcome.Newer(Release(versionName, versionCode, apkUrl, info.optString("releaseNotes", "")))
             }
         } catch (t: Throwable) {
             Outcome.Failed("Could not check for updates. ${t.message ?: t::class.java.simpleName}")
