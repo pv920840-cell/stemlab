@@ -83,6 +83,24 @@ for node in m.graph.node:
         w = inits.get(node.input[1])
         if w is not None and w.data_type == TensorProto.FLOAT:
             conv_weights.append((node, w))
+# Where the float32 bytes actually live: which ops consume them.
+consumer = {}
+for node in m.graph.node:
+    for inp in node.input:
+        init = inits.get(inp)
+        if init is not None and init.data_type == TensorProto.FLOAT:
+            n = 1
+            for d in init.dims:
+                n *= d
+            consumer.setdefault(node.op_type, [0, 0])
+            consumer[node.op_type][0] += 1
+            consumer[node.op_type][1] += n * 4
+print("float32 consumers:", json.dumps({k: {"tensors": v[0], "megabytes": round(v[1] / 1e6, 1)}
+                                        for k, v in sorted(consumer.items(), key=lambda kv: -kv[1][1])}))
+biggest = sorted(
+    [(i.name, int(np.prod(i.dims)) * 4, i.dims) for i in m.graph.initializer
+     if i.data_type == TensorProto.FLOAT], key=lambda x: -x[1])[:5]
+print("largest float32 tensors:", json.dumps([[n, b, list(d)] for n, b, d in biggest]))
 print("float32 convolution weights found:", len(conv_weights))
 
 new_inits, new_nodes, dropped = [], [], set()
