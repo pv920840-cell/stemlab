@@ -1,72 +1,11 @@
-name: Publish Stem Lab models
-
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Build the MedleyVox model and publish it
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet numpy onnx onnxruntime onnxconverter-common
-          git clone --quiet --depth 1 https://github.com/SUC-DriverOld/MedleyVox-Inference-WebUI mv
-          base=https://huggingface.co/Sucial/MedleyVox-Inference-WebUI/resolve/main/checkpoints/vocals_238
-          mkdir -p mv/checkpoints/vocals_238
-          curl -sSL -o mv/checkpoints/vocals_238/vocals.pth "$base/vocals.pth"
-          curl -sSL -o mv/checkpoints/vocals_238/vocals.json "$base/vocals.json"
-          cd mv
-          python - <<'PY'
-          import json, os, types
-          import numpy as np, onnx, onnxruntime as ort, torch
-          from onnxconverter_common import float16
-          cfg = json.load(open("checkpoints/vocals_238/vocals.json"))
-          from models import load_model_with_args
-          m = load_model_with_args(types.SimpleNamespace(**cfg["args"]))
-          st = torch.load("checkpoints/vocals_238/vocals.pth", map_location="cpu", weights_only=False)
-          m.load_state_dict({k[17:]: v for k, v in st.items() if k.startswith("ema_model.module.")}, strict=False)
-          m.eval()
-          class MK(torch.nn.Module):
-              def __init__(s, mk):
-                  super().__init__()
-                  s.mk = mk
-              def forward(s, tf):
-                  return s.mk(tf)
-          mk = MK(m.masker).eval()
-          torch.onnx.export(mk, torch.zeros(1, 2050, 47), "masker.onnx", input_names=["tf"], output_names=["masks"],
-                            opset_version=17, do_constant_folding=True, dynamo=False,
-                            dynamic_axes={"tf": {2: "frames"}, "masks": {3: "frames"}})
-          g = onnx.load("masker.onnx")
-          out = "../medleyvox-masker-fp16.onnx"
-          onnx.save(float16.convert_float_to_float16(g, keep_io_types=True, disable_shape_infer=True), out)
-          s = ort.InferenceSession(out, providers=["CPUExecutionProvider"])
-          y = s.run(None, {"tf": np.zeros((1, 2050, 64), np.float32)})[0]
-          assert y.shape == (1, 2, 2050, 64), y.shape
-          assert np.isfinite(y).all()
-          n = os.path.getsize(out)
-          assert 38000000 < n < 44000000, n
-          print("model bytes", n)
-          open("../SIZE.txt", "w").write(str(n))
-          PY
-          cd ..
-          gh release create models-v1 --title "Stem Lab models v1" --notes "Models for the Stem Lab app." || true
-          gh release upload models-v1 medleyvox-masker-fp16.onnx --clobber
-
-      - name: Say it worked
-        if: success()
-        run: echo "Published medleyvox-masker-fp16.onnx, $(cat SIZE.txt) bytes, in the models-v1 release." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Say it failed
-        if: failure()
-        run: echo "Nothing was published. The model did not build or upload, so the app must not point at it yet. Send Instinct this line." >> "$GITHUB_STEP_SUMMARY"
+{name: "Publish Stem Lab models",
+"on": {workflow_dispatch: {}},
+permissions: {contents: write},
+jobs: {publish: {runs-on: ubuntu-latest,
+steps: [
+{uses: "actions/setup-python@v5", with: {python-version: "3.11"}},
+{name: "Build and publish", env: {GH_TOKEN: "${{ github.token }}"},
+run: 'set -e; pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu; pip install --quiet numpy onnx onnxruntime onnxconverter-common; git clone --quiet --depth 1 https://github.com/SUC-DriverOld/MedleyVox-Inference-WebUI mv; mkdir -p mv/checkpoints/vocals_238; curl -sSL -o mv/checkpoints/vocals_238/vocals.pth "https://huggingface.co/Sucial/MedleyVox-Inference-WebUI/resolve/main/checkpoints/vocals_238/vocals.pth"; curl -sSL -o mv/checkpoints/vocals_238/vocals.json "https://huggingface.co/Sucial/MedleyVox-Inference-WebUI/resolve/main/checkpoints/vocals_238/vocals.json"; echo aW1wb3J0IGpzb24sIG9zLCBzeXMsIHR5cGVzCnN5cy5wYXRoLmluc2VydCgwLCBvcy5nZXRjd2QoKSkKaW1wb3J0IG51bXB5IGFzIG5wLCBvbm54LCBvbm54cnVudGltZSBhcyBvcnQsIHRvcmNoCmZyb20gb25ueGNvbnZlcnRlcl9jb21tb24gaW1wb3J0IGZsb2F0MTYKY2ZnID0ganNvbi5sb2FkKG9wZW4oImNoZWNrcG9pbnRzL3ZvY2Fsc18yMzgvdm9jYWxzLmpzb24iKSkKZnJvbSBtb2RlbHMgaW1wb3J0IGxvYWRfbW9kZWxfd2l0aF9hcmdzCm0gPSBsb2FkX21vZGVsX3dpdGhfYXJncyh0eXBlcy5TaW1wbGVOYW1lc3BhY2UoKipjZmdbImFyZ3MiXSkpCnN0ID0gdG9yY2gubG9hZCgiY2hlY2twb2ludHMvdm9jYWxzXzIzOC92b2NhbHMucHRoIiwgbWFwX2xvY2F0aW9uPSJjcHUiLCB3ZWlnaHRzX29ubHk9RmFsc2UpCm0ubG9hZF9zdGF0ZV9kaWN0KHtrWzE3Ol06IHYgZm9yIGssIHYgaW4gc3QuaXRlbXMoKSBpZiBrLnN0YXJ0c3dpdGgoImVtYV9tb2RlbC5tb2R1bGUuIil9LCBzdHJpY3Q9RmFsc2UpCm0uZXZhbCgpCmNsYXNzIE1LKHRvcmNoLm5uLk1vZHVsZSk6CiAgICBkZWYgX19pbml0X18ocywgbWspOgogICAgICAgIHN1cGVyKCkuX19pbml0X18oKQogICAgICAgIHMubWsgPSBtawogICAgZGVmIGZvcndhcmQocywgdGYpOgogICAgICAgIHJldHVybiBzLm1rKHRmKQptayA9IE1LKG0ubWFza2VyKS5ldmFsKCkKdG9yY2gub25ueC5leHBvcnQobWssIHRvcmNoLnplcm9zKDEsIDIwNTAsIDQ3KSwgIm1hc2tlci5vbm54IiwgaW5wdXRfbmFtZXM9WyJ0ZiJdLCBvdXRwdXRfbmFtZXM9WyJtYXNrcyJdLAogICAgICAgICAgICAgICAgICBvcHNldF92ZXJzaW9uPTE3LCBkb19jb25zdGFudF9mb2xkaW5nPVRydWUsIGR5bmFtbz1GYWxzZSwKICAgICAgICAgICAgICAgICAgZHluYW1pY19heGVzPXsidGYiOiB7MjogImZyYW1lcyJ9LCAibWFza3MiOiB7MzogImZyYW1lcyJ9fSkKZyA9IG9ubngubG9hZCgibWFza2VyLm9ubngiKQpvdXQgPSAiLi4vbWVkbGV5dm94LW1hc2tlci1mcDE2Lm9ubngiCm9ubnguc2F2ZShmbG9hdDE2LmNvbnZlcnRfZmxvYXRfdG9fZmxvYXQxNihnLCBrZWVwX2lvX3R5cGVzPVRydWUsIGRpc2FibGVfc2hhcGVfaW5mZXI9VHJ1ZSksIG91dCkKcyA9IG9ydC5JbmZlcmVuY2VTZXNzaW9uKG91dCwgcHJvdmlkZXJzPVsiQ1BVRXhlY3V0aW9uUHJvdmlkZXIiXSkKeSA9IHMucnVuKE5vbmUsIHsidGYiOiBucC56ZXJvcygoMSwgMjA1MCwgNjQpLCBucC5mbG9hdDMyKX0pWzBdCmFzc2VydCB5LnNoYXBlID09ICgxLCAyLCAyMDUwLCA2NCksIHkuc2hhcGUKYXNzZXJ0IG5wLmlzZmluaXRlKHkpLmFsbCgpCm4gPSBvcy5wYXRoLmdldHNpemUob3V0KQphc3NlcnQgMzgwMDAwMDAgPCBuIDwgNDQwMDAwMDAsIG4KcHJpbnQoIm1vZGVsIGJ5dGVzIiwgbikKb3BlbigiLi4vU0laRS50eHQiLCAidyIpLndyaXRlKHN0cihuKSkK | base64 -d > build_model.py; cd mv; python ../build_model.py; cd ..; gh release create models-v1 --title "Stem Lab models v1" --notes "Models for the Stem Lab app." || true; gh release upload models-v1 medleyvox-masker-fp16.onnx --clobber'},
+{name: "Say it worked", if: "success()", run: 'echo "Published medleyvox-masker-fp16.onnx, $(cat SIZE.txt) bytes, in the models-v1 release." >> "$GITHUB_STEP_SUMMARY"'},
+{name: "Say it failed", if: "failure()", run: 'echo "Nothing was published. The model did not build or upload, so the app must not point at it yet. Send Instinct this line." >> "$GITHUB_STEP_SUMMARY"'}
+]}}}
