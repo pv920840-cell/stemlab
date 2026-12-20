@@ -67,7 +67,7 @@ for vi in list(model.graph.value_info) + list(model.graph.input) + list(model.gr
 # constant-only ops into the weights is exact arithmetic and lets the quantiser see them.
 def fold_constant_ops(graph):
     folded = {"Transpose": 0, "Reshape": 0}
-    for _ in range(6):
+    for _ in range(4000):
         inits = {init.name: init for init in graph.initializer}
         users = {}
         for node in graph.node:
@@ -78,7 +78,7 @@ def fold_constant_ops(graph):
             if node.op_type not in ("Transpose", "Reshape") or not node.input:
                 continue
             src = inits.get(node.input[0])
-            if src is None or src.data_type != TensorProto.FLOAT or users.get(src.name, 0) != 1:
+            if src is None or src.data_type != TensorProto.FLOAT:
                 continue
             arr = numpy_helper.to_array(src).astype(np.float32)
             if node.op_type == "Transpose":
@@ -98,7 +98,6 @@ def fold_constant_ops(graph):
                 for i, inp in enumerate(consumer.input):
                     if inp == out_name:
                         consumer.input[i] = out_name
-            graph.initializer.remove(src)
             graph.node.remove(node)
             folded[node.op_type] += 1
             changed = True
@@ -109,6 +108,14 @@ def fold_constant_ops(graph):
 
 
 folded = fold_constant_ops(model.graph)
+still_used = set()
+for node in model.graph.node:
+    still_used.update(node.input)
+kept_inits = [init for init in model.graph.initializer if init.name in still_used]
+if len(kept_inits) != len(model.graph.initializer):
+    print("pruned unused initializers:", len(model.graph.initializer) - len(kept_inits))
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(kept_inits)
 print("constant ops folded into weights:", json.dumps(folded))
 onnx.save_model(model, "inline_fp32.onnx", save_as_external_data=False)
 del model
