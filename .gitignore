@@ -1,0 +1,17 @@
+# Build output
+build/
+app/build/
+.gradle/
+.kotlin/
+local.properties
+*.iml
+.idea/
+
+# Logs and scratch files
+*.log
+
+# Signing material never belongs in the repo
+*.jks
+*.keystore
+*.p12
+keystore.properties
