@@ -62,6 +62,54 @@ for node in model.graph.node:
 for vi in list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output):
     if vi.type.HasField("tensor_type") and vi.type.tensor_type.elem_type == TensorProto.FLOAT16:
         vi.type.tensor_type.elem_type = TensorProto.FLOAT
+# The matrix weights are not fed straight to MatMul: a Transpose or a Reshape sits between, and
+# the quantiser only quantises a weight it sees as a direct MatMul input. Folding those two
+# constant-only ops into the weights is exact arithmetic and lets the quantiser see them.
+def fold_constant_ops(graph):
+    folded = {"Transpose": 0, "Reshape": 0}
+    for _ in range(6):
+        inits = {init.name: init for init in graph.initializer}
+        users = {}
+        for node in graph.node:
+            for inp in node.input:
+                users[inp] = users.get(inp, 0) + 1
+        changed = False
+        for node in list(graph.node):
+            if node.op_type not in ("Transpose", "Reshape") or not node.input:
+                continue
+            src = inits.get(node.input[0])
+            if src is None or src.data_type != TensorProto.FLOAT or users.get(src.name, 0) != 1:
+                continue
+            arr = numpy_helper.to_array(src).astype(np.float32)
+            if node.op_type == "Transpose":
+                perm = list(range(arr.ndim))[::-1]
+                for attr in node.attribute:
+                    if attr.name == "perm":
+                        perm = list(attr.ints)
+                arr = np.transpose(arr, perm)
+            else:
+                shape_init = inits.get(node.input[1]) if len(node.input) > 1 else None
+                if shape_init is None:
+                    continue
+                arr = arr.reshape([int(v) for v in numpy_helper.to_array(shape_init)])
+            out_name = node.output[0]
+            graph.initializer.append(numpy_helper.from_array(arr, out_name))
+            for consumer in graph.node:
+                for i, inp in enumerate(consumer.input):
+                    if inp == out_name:
+                        consumer.input[i] = out_name
+            graph.initializer.remove(src)
+            graph.node.remove(node)
+            folded[node.op_type] += 1
+            changed = True
+            break
+        if not changed:
+            break
+    return folded
+
+
+folded = fold_constant_ops(model.graph)
+print("constant ops folded into weights:", json.dumps(folded))
 onnx.save_model(model, "inline_fp32.onnx", save_as_external_data=False)
 del model
 
