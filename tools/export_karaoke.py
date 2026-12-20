@@ -67,6 +67,34 @@ class Net(torch.nn.Module):
         return rearrange(torch.stack([out_re, out_im], dim=-1), "b 1 f t c -> b f t c")
 
 
+def to_fp16(graph):
+    """Half precision, with the operators that break when only half their inputs change left alone."""
+    try:
+        from onnxruntime.transformers.float16 import convert_float_to_float16 as ort_fp16
+        return ort_fp16(graph, keep_io_types=True, use_symbolic_shape_infer=False)
+    except Exception as exc:  # noqa: BLE001
+        print("onnxruntime converter failed, falling back:", exc)
+        from onnxconverter_common import float16
+        return float16.convert_float_to_float16(graph, keep_io_types=True,
+                                                disable_shape_infer=True,
+                                                op_block_list=["Clip", "Pow", "Sqrt", "LayerNormalization"])
+
+
+def verify_loads(path):
+    import numpy as np
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 1
+    so.enable_cpu_mem_arena = False
+    sess = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+    name = sess.get_inputs()[0].name
+    x = np.zeros((1, 2050, 16, 2), np.float32)
+    y = sess.run(None, {name: x})[0]
+    assert y.shape == (1, 2050, 16, 2), y.shape
+    assert np.isfinite(y).all()
+    print("fp16 model loads and runs, output", y.shape)
+
+
 def main():
     model = MelBandRoformer(**ARGS)
     state = torch.load(CKPT, map_location="cpu", mmap=True, weights_only=False)
@@ -89,10 +117,10 @@ def main():
     del net, model
 
     import onnx
-    from onnxconverter_common import float16
     graph = onnx.load(OUT_FP32)
-    small = float16.convert_float_to_float16(graph, keep_io_types=True, disable_shape_infer=True)
+    small = to_fp16(graph)
     onnx.save(small, OUT_FP16)
+    verify_loads(OUT_FP16)
 
     report = {
         "output_shape": list(shape),
