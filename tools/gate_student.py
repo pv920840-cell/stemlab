@@ -17,13 +17,13 @@ def stft(sig):
 
 
 def istft(spec, win, length):
-    acc = np.zeros((T - 1) * HOP + NFFT)
+    acc = np.zeros((2, (T - 1) * HOP + NFFT))
     wsum = np.zeros_like(acc)
     for i in range(T):
-        frame = np.fft.irfft(spec[i], n=NFFT)
-        acc[i * HOP:i * HOP + NFFT] += frame * win
-        wsum[i * HOP:i * HOP + NFFT] += win * win
-    return (acc / np.maximum(wsum, 1e-8))[NFFT // 2:NFFT // 2 + length]
+        frame = np.fft.irfft(spec[:, i, :], n=NFFT)      # (2, NFFT)
+        acc[:, i * HOP:i * HOP + NFFT] += frame * win
+        wsum[:, i * HOP:i * HOP + NFFT] += win * win
+    return (acc / np.maximum(wsum, 1e-8))[:, NFFT // 2:NFFT // 2 + length]
 
 
 def as_complex(mask):
