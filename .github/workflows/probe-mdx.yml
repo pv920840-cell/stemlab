@@ -35,9 +35,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROBE_DIR: ${{ runner.temp }}/probe
         run: |
-          body="$(cat "$PROBE_DIR/report.json" 2>/dev/null || tail -60 "$PROBE_DIR/log.txt" 2>/dev/null || echo no-report)"
-          gh issue create --repo "${{ github.repository }}" --title "MDX probe result" --body "probe report:
-
-\`\`\`json
-$body
-\`\`\`" || true
+          if [ -f "$PROBE_DIR/report.json" ]; then
+            cp "$PROBE_DIR/report.json" /tmp/body.txt
+          elif [ -f "$PROBE_DIR/log.txt" ]; then
+            tail -60 "$PROBE_DIR/log.txt" > /tmp/body.txt
+          else
+            echo no-report > /tmp/body.txt
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "MDX probe result" --body-file /tmp/body.txt || true
