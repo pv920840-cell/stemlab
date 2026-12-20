@@ -1,0 +1,72 @@
+name: Publish Stem Lab models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the MedleyVox model and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy onnx onnxruntime onnxconverter-common
+          git clone --quiet --depth 1 https://github.com/SUC-DriverOld/MedleyVox-Inference-WebUI mv
+          base=https://huggingface.co/Sucial/MedleyVox-Inference-WebUI/resolve/main/checkpoints/vocals_238
+          mkdir -p mv/checkpoints/vocals_238
+          curl -sSL -o mv/checkpoints/vocals_238/vocals.pth "$base/vocals.pth"
+          curl -sSL -o mv/checkpoints/vocals_238/vocals.json "$base/vocals.json"
+          cd mv
+          python - <<'PY'
+          import json, os, types
+          import numpy as np, onnx, onnxruntime as ort, torch
+          from onnxconverter_common import float16
+          cfg = json.load(open("checkpoints/vocals_238/vocals.json"))
+          from models import load_model_with_args
+          m = load_model_with_args(types.SimpleNamespace(**cfg["args"]))
+          st = torch.load("checkpoints/vocals_238/vocals.pth", map_location="cpu", weights_only=False)
+          m.load_state_dict({k[17:]: v for k, v in st.items() if k.startswith("ema_model.module.")}, strict=False)
+          m.eval()
+          class MK(torch.nn.Module):
+              def __init__(s, mk):
+                  super().__init__()
+                  s.mk = mk
+              def forward(s, tf):
+                  return s.mk(tf)
+          mk = MK(m.masker).eval()
+          torch.onnx.export(mk, torch.zeros(1, 2050, 47), "masker.onnx", input_names=["tf"], output_names=["masks"],
+                            opset_version=17, do_constant_folding=True, dynamo=False,
+                            dynamic_axes={"tf": {2: "frames"}, "masks": {3: "frames"}})
+          g = onnx.load("masker.onnx")
+          out = "../medleyvox-masker-fp16.onnx"
+          onnx.save(float16.convert_float_to_float16(g, keep_io_types=True, disable_shape_infer=True), out)
+          s = ort.InferenceSession(out, providers=["CPUExecutionProvider"])
+          y = s.run(None, {"tf": np.zeros((1, 2050, 64), np.float32)})[0]
+          assert y.shape == (1, 2, 2050, 64), y.shape
+          assert np.isfinite(y).all()
+          n = os.path.getsize(out)
+          assert 38000000 < n < 44000000, n
+          print("model bytes", n)
+          open("../SIZE.txt", "w").write(str(n))
+          PY
+          cd ..
+          gh release create models-v1 --title "Stem Lab models v1" --notes "Models for the Stem Lab app." || true
+          gh release upload models-v1 medleyvox-masker-fp16.onnx --clobber
+
+      - name: Say it worked
+        if: success()
+        run: echo "Published medleyvox-masker-fp16.onnx, $(cat SIZE.txt) bytes, in the models-v1 release." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Say it failed
+        if: failure()
+        run: echo "Nothing was published. The model did not build or upload, so the app must not point at it yet. Send Instinct this line." >> "$GITHUB_STEP_SUMMARY"
