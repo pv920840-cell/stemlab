@@ -161,6 +161,22 @@ object MdxEngine {
 
     class Result(val backingLeft: FloatArray, val backingRight: FloatArray, val leadLeft: FloatArray, val leadRight: FloatArray, val sampleRate: Int)
 
+    /** Holds one loaded model so a long song is not reloaded for every piece. */
+    class Engine(modelFile: File) : AutoCloseable {
+        private val env = OrtEnvironment.getEnvironment()
+        private val session = env.createSession(
+            modelFile.absolutePath,
+            OrtSession.SessionOptions().apply { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) }
+        )
+
+        fun separate(left: FloatArray, right: FloatArray, peak: Float): Result =
+            separateWith(session, env, left, right, peak) {}
+
+        override fun close() {
+            session.close()
+        }
+    }
+
     fun separate(
         modelFile: File,
         left: FloatArray,
@@ -172,10 +188,29 @@ object MdxEngine {
         val env = OrtEnvironment.getEnvironment()
         val session = env.createSession(modelFile.absolutePath, OrtSession.SessionOptions().apply { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) })
         try {
-            val peak = maxOf(
-                left.maxOfOrNull { kotlin.math.abs(it) } ?: 0f,
-                right.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
-            ).coerceAtLeast(1e-6f)
+            return separateWith(session, env, left, right, 0f, onPercent)
+        } finally {
+            session.close()
+        }
+    }
+
+    private fun separateWith(
+        session: OrtSession,
+        env: OrtEnvironment,
+        left: FloatArray,
+        right: FloatArray,
+        givenPeak: Float,
+        onPercent: (Int) -> Unit
+    ): Result {
+        run {
+            val peak = if (givenPeak > 0f) {
+                givenPeak
+            } else {
+                maxOf(
+                    left.maxOfOrNull { kotlin.math.abs(it) } ?: 0f,
+                    right.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+                ).coerceAtLeast(1e-6f)
+            }
             val l = FloatArray(left.size) { left[it] / peak }
             val r = FloatArray(right.size) { right[it] / peak }
             val fft = Dsp.Fft5120()
@@ -240,8 +275,6 @@ object MdxEngine {
                 FloatArray(r.size) { leadR[it] * peak },
                 44100
             )
-        } finally {
-            session.close()
         }
     }
 }

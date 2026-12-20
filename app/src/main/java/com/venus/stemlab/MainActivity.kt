@@ -210,8 +210,56 @@ private fun StemLabScreen(say: suspend (String) -> Unit) {
     var songName by remember { mutableStateOf("") }
     var statusLine by remember { mutableStateOf("Stem Lab") }
     var swapAvailable by remember { mutableStateOf(false) }
+    var musicAvailable by remember { mutableStateOf(false) }
+    var musicAmount by remember { mutableStateOf(MusicControl.BASE) }
+    var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     fun modelFile(m: ModelEntry) = File(File(context.filesDir, "models"), m.fileName)
+
+    fun startSeparation(model: ModelEntry) {
+        if (model.status != ModelStatus.READY) {
+            scope.launch { say("${model.title} is on the phone, but the ${model.family} engine is not in this build yet, so nothing can be separated.") }
+            return
+        }
+        val uri = songUri
+        if (uri == null) {
+            scope.launch { say("Choose a song first.") }
+            return
+        }
+        scope.launch {
+            statusLine = "Separating."
+            say("Separating. This takes a while.")
+            var lastSpoken = 0
+            val result = Separator.separate(context, model, modelFile(model), uri) { percent ->
+                statusLine = "Separating, $percent percent."
+                // Say where it has got to at a few points, so a wait is never silent.
+                if (percent >= lastSpoken + 25) {
+                    lastSpoken = (percent / 25) * 25
+                    scope.launch { say("$lastSpoken percent.") }
+                }
+            }
+            swapAvailable = model.id == "medleyvox_duet" && result.startsWith("Separated into two singers")
+            musicAvailable = model.id == "mdx_kara2" && result.startsWith("Separated.")
+            if (musicAvailable) {
+                musicAmount = MusicControl.BASE
+            }
+            statusLine = result
+            say(result)
+        }
+    }
+
+    fun deleteModel(model: ModelEntry) {
+        val file = modelFile(model)
+        file.delete()
+        downloaded = downloaded - model.id
+        val line = if (!file.exists()) {
+            "${model.title} deleted from the phone."
+        } else {
+            "${model.title} could not be deleted."
+        }
+        statusLine = line
+        scope.launch { say(line) }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -335,6 +383,28 @@ private fun StemLabScreen(say: suspend (String) -> Unit) {
                         fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Normal
                     )
                 }
+                if (onPhone && m.status == ModelStatus.READY) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                chosen = m
+                                startSeparation(m)
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                                contentDescription = "Separate the chosen song with ${m.title}"
+                            }
+                        ) { Text("Separate", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = { deleteModel(m) },
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                                contentDescription = "Delete ${m.title} from the phone"
+                            }
+                        ) { Text("Delete", fontSize = 16.sp) }
+                    }
+                }
             }
         }
 
@@ -373,39 +443,11 @@ private fun StemLabScreen(say: suspend (String) -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                 }
-            } else {
-                Button(
-                    onClick = {
-                        if (model.status != ModelStatus.READY) {
-                            scope.launch {
-                                say("${model.title} is on the phone, but the ${model.family} engine is not in this build yet, so nothing can be separated.")
-                            }
-                            return@Button
-                        }
-                        val uri = songUri
-                        if (uri == null) {
-                            scope.launch { say("Choose a song first.") }
-                            return@Button
-                        }
-                        scope.launch {
-                            statusLine = "Separating."
-                            say("Separating. This takes a while.")
-                            val result = Separator.separate(context, model, modelFile(model), uri) { percent ->
-                                statusLine = "Separating, $percent percent."
-                            }
-                            swapAvailable = model.id == "medleyvox_duet" && result.startsWith("Separated into two singers")
-                            statusLine = result
-                            say(result)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
-                        contentDescription = "Separate the chosen song"
-                    }
-                ) { Text("Separate", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                if (swapAvailable) {
+            }
+            if (swapAvailable) {
                     OutlinedButton(
                         onClick = {
-                            val pair = lastPair
+                            val pair = lastSingerPair
                             if (pair == null || pair.size != 2) {
                                 scope.launch { say("There is nothing to swap.") }
                             } else {
@@ -424,6 +466,105 @@ private fun StemLabScreen(say: suspend (String) -> Unit) {
                             contentDescription = "Swap singer A and singer B"
                         }
                     ) { Text("Swap singer A and B", fontSize = 18.sp) }
+            }
+            if (musicAvailable && lastLeadBacking != null) {
+                Text(
+                    text = "Music in the vocal: ${musicWord(musicAmount)}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            musicAmount = (musicAmount - 0.05f).coerceAtLeast(0.85f)
+                            val line = "More music. The vocal now keeps ${musicWord(musicAmount)} of the backing."
+                            statusLine = line
+                            scope.launch { say(line) }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                            contentDescription = "More music in the vocal"
+                        }
+                    ) { Text("More music", fontSize = 15.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            musicAmount = (musicAmount + 0.05f).coerceAtMost(1.25f)
+                            val line = "Less music. The vocal now keeps ${musicWord(musicAmount)} of the backing."
+                            statusLine = line
+                            scope.launch { say(line) }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                            contentDescription = "Less music in the vocal"
+                        }
+                    ) { Text("Less music", fontSize = 15.sp) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val pair = lastLeadBacking
+                            if (pair == null || pair.size != 2) {
+                                scope.launch { say("Separate something first.") }
+                            } else {
+                                scope.launch {
+                                    val line = withContext(Dispatchers.IO) {
+                                        try {
+                                            val lead = MusicControl.read(pair[0])
+                                            val backing = MusicControl.read(pair[1])
+                                            val adjusted = MusicControl.apply(lead, backing, musicAmount)
+                                            val file = MusicControl.previewFile(context, adjusted)
+                                            player?.release()
+                                            player = android.media.MediaPlayer().apply {
+                                                setDataSource(file.absolutePath)
+                                                prepare()
+                                                start()
+                                            }
+                                            "Playing the first ten seconds with ${musicWord(musicAmount)} of the backing."
+                                        } catch (t: Throwable) {
+                                            "Could not play the preview. ${t.message ?: t::class.java.simpleName}"
+                                        }
+                                    }
+                                    statusLine = line
+                                    say(line)
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                            contentDescription = "Preview this amount of music"
+                        }
+                    ) { Text("Preview", fontSize = 15.sp) }
+                    Button(
+                        onClick = {
+                            val pair = lastLeadBacking
+                            if (pair == null || pair.size != 2) {
+                                scope.launch { say("Separate something first.") }
+                            } else {
+                                scope.launch {
+                                    val line = withContext(Dispatchers.IO) {
+                                        try {
+                                            val lead = MusicControl.read(pair[0])
+                                            val backing = MusicControl.read(pair[1])
+                                            val adjusted = MusicControl.apply(lead, backing, musicAmount)
+                                            Dsp.writeWav(pair[0], adjusted.left, adjusted.right, adjusted.sampleRate)
+                                            "Saved. The vocal file now keeps ${musicWord(musicAmount)} of the backing."
+                                        } catch (t: Throwable) {
+                                            "Could not save the change. ${t.message ?: t::class.java.simpleName}"
+                                        }
+                                    }
+                                    statusLine = line
+                                    say(line)
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).semantics {
+                            contentDescription = "Use this amount of music and save it"
+                        }
+                    ) { Text("Use this", fontSize = 15.sp) }
                 }
             }
         }
@@ -473,7 +614,8 @@ private object Downloader {
 }
 
 /** The separation engines. Only MedleyVox's masker is converted so far; the rest land next. */
-private var lastPair: Array<File>? = null
+private var lastSingerPair: Array<File>? = null
+private var lastLeadBacking: Array<File>? = null
 
 private object Separator {
     suspend fun separate(
@@ -485,42 +627,84 @@ private object Separator {
     ): String = withContext(Dispatchers.Default) {
         try {
             onPercent(0)
+            val dir = File(context.getExternalFilesDir(null), "Stem Lab")
+            dir.mkdirs()
+            val base = System.currentTimeMillis()
             if (model.id == "medleyvox_duet") {
-                val audio = AudioReader.read(context, song, 24000)
-                val result = MedleyVoxEngine.separate(modelFile, audio.left, audio.right, 24000) { percent ->
-                    onPercent((percent * 9) / 10)
+                val pcm = PcmFile.decode(context, song, 24000) { percent -> onPercent((percent * 15) / 100) }
+                try {
+                    val singerA = File(dir, "singer-a-$base.wav")
+                    val singerB = File(dir, "singer-b-$base.wav")
+                    val engine = MedleyVoxEngine.Engine(modelFile)
+                    try {
+                        SegmentRunner.run(
+                            pcm, 24000 * 20, 24000 * 2, singerA, singerB,
+                            { percent -> onPercent(15 + (percent * 85) / 100) }
+                        ) { left, right, _ ->
+                            val result = engine.separate(left, right)
+                            SegmentRunner.Stems(result.singerALeft, result.singerARight, result.singerBLeft, result.singerBRight)
+                        }
+                    } finally {
+                        engine.close()
+                    }
+                    lastSingerPair = arrayOf(singerA, singerB)
+                    onPercent(100)
+                    return@withContext "Separated into two singers. Singer A saved as ${singerA.name}, Singer B saved as ${singerB.name}, in the Stem Lab folder. " +
+                        "There is a Swap button below if they are the wrong way round."
+                } finally {
+                    pcm.close()
                 }
-                val dir = File(context.getExternalFilesDir(null), "Stem Lab")
-                dir.mkdirs()
-                val base = System.currentTimeMillis()
-                val singerA = File(dir, "singer-a-$base.wav")
-                val singerB = File(dir, "singer-b-$base.wav")
-                Dsp.writeWav(singerA, result.singerALeft, result.singerARight, 24000)
-                Dsp.writeWav(singerB, result.singerBLeft, result.singerBRight, 24000)
-                lastPair = arrayOf(singerA, singerB)
-                onPercent(100)
-                return@withContext "Separated into two singers. Singer A saved as ${singerA.name}, Singer B saved as ${singerB.name}, in the Stem Lab folder. " +
-                    "There is a Swap button below if they are the wrong way round."
             }
             if (model.id != "mdx_kara2") {
                 return@withContext "The ${model.family} engine is not in this build yet, so nothing was separated."
             }
-            val audio = AudioReader.read(context, song, 44100)
-            val result = MdxEngine.separate(modelFile, audio.left, audio.right, 44100) { percent ->
-                onPercent((percent * 9) / 10)
+            val pcm = PcmFile.decode(context, song, 44100) { percent -> onPercent((percent * 15) / 100) }
+            try {
+                val peak = loudestSample(pcm)
+                val lead = File(dir, "lead-$base.wav")
+                val backing = File(dir, "backing-$base.wav")
+                val engine = MdxEngine.Engine(modelFile)
+                try {
+                    SegmentRunner.run(
+                        pcm, 44100 * 8, 44100, lead, backing,
+                        { percent -> onPercent(15 + (percent * 85) / 100) }
+                    ) { left, right, _ ->
+                        val result = engine.separate(left, right, peak)
+                        SegmentRunner.Stems(result.leadLeft, result.leadRight, result.backingLeft, result.backingRight)
+                    }
+                } finally {
+                    engine.close()
+                }
+                lastLeadBacking = arrayOf(lead, backing)
+                onPercent(100)
+                return@withContext "Separated. Lead vocal saved as ${lead.name}, backing saved as ${backing.name}, in the Stem Lab folder on the phone."
+            } finally {
+                pcm.close()
             }
-            val dir = File(context.getExternalFilesDir(null), "Stem Lab")
-            dir.mkdirs()
-            val base = System.currentTimeMillis()
-            val lead = File(dir, "lead-$base.wav")
-            val backing = File(dir, "backing-$base.wav")
-            Dsp.writeWav(lead, result.leadLeft, result.leadRight, 44100)
-            Dsp.writeWav(backing, result.backingLeft, result.backingRight, 44100)
-            onPercent(100)
-            "Separated. Lead vocal saved as ${lead.name}, backing saved as ${backing.name}, in the Stem Lab folder on the phone."
         } catch (t: Throwable) {
             "Separation failed. ${t.message ?: t::class.java.simpleName}"
         }
+    }
+
+    /** The loudest sample in the song, found by reading it in blocks, so levels stay even across pieces. */
+    private fun loudestSample(pcm: PcmFile): Float {
+        val block = 44100 * 5
+        val left = FloatArray(block)
+        val right = FloatArray(block)
+        var peak = 1e-6f
+        var start = 0L
+        while (start < pcm.frames) {
+            val count = minOf(block.toLong(), pcm.frames - start).toInt()
+            pcm.read(start, count, left, right)
+            for (i in 0 until count) {
+                val l = kotlin.math.abs(left[i])
+                val r = kotlin.math.abs(right[i])
+                if (l > peak) peak = l
+                if (r > peak) peak = r
+            }
+            start += count
+        }
+        return peak
     }
 }
 
@@ -552,4 +736,14 @@ private fun installApk(context: Context, file: File, say: suspend (String) -> Un
     } catch (t: Throwable) {
         // Nothing to say here without a scope; the caller speaks the download result.
     }
+}
+
+
+/** Words for how much of the backing is left in the vocal, for speaking rather than percentages. */
+private fun musicWord(amount: Float): String = when {
+    amount <= 0.90f -> "most of it"
+    amount <= 0.99f -> "a little more than usual"
+    amount <= 1.05f -> "the usual amount"
+    amount <= 1.15f -> "a little less than usual"
+    else -> "very little of it"
 }
